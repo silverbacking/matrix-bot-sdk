@@ -1625,12 +1625,35 @@ export class MatrixClient extends EventEmitter {
         const urlParts = mxcUrl.substring("mxc://".length).split("/");
         const domain = encodeURIComponent(urlParts[0]);
         const mediaId = encodeURIComponent(urlParts[1].split("/")[0]);
-        const path = `/_matrix/client/v1/media/download/${domain}/${mediaId}`;
-        const res = await this.doRequest("GET", path, { allow_remote: allowRemote }, null, null, true, null, true);
-        return {
-            data: res.body,
-            contentType: res.headers["content-type"],
-        };
+        
+        // Try the new authenticated endpoint first (Matrix 1.11+)
+        const newPath = `/_matrix/client/v1/media/download/${domain}/${mediaId}`;
+        // Fallback to legacy unauthenticated endpoint (pre-1.11 servers)
+        const legacyPath = `/_matrix/media/v3/download/${domain}/${mediaId}`;
+        // Even older servers may need r0
+        const legacyR0Path = `/_matrix/media/r0/download/${domain}/${mediaId}`;
+        
+        let lastError: Error | null = null;
+        for (const path of [newPath, legacyPath, legacyR0Path]) {
+            try {
+                const res = await this.doRequest("GET", path, { allow_remote: allowRemote }, null, null, true, null, true);
+                return {
+                    data: res.body,
+                    contentType: res.headers["content-type"],
+                };
+            } catch (err) {
+                lastError = err as Error;
+                // If it's a 404 or similar, try the next endpoint
+                if ((err as any)?.statusCode === 404 || (err as any)?.errcode === 'M_UNRECOGNIZED') {
+                    continue;
+                }
+                // For other errors (auth, network, etc.), throw immediately
+                throw err;
+            }
+        }
+        
+        // All endpoints failed
+        throw lastError || new Error("All media download endpoints failed");
     }
 
     /**
